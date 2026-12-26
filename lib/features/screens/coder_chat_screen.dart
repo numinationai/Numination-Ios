@@ -80,6 +80,35 @@ final coderPreviewProvider =
       CoderPreviewNotifier.new,
     );
 
+bool _isSensitiveWorkspacePath(String rawPath) {
+  final segments = rawPath
+      .replaceAll('\\\\', '/')
+      .toLowerCase()
+      .split('/')
+      .where((segment) => segment.isNotEmpty);
+  return segments.any((segment) {
+    if (segment == '.env' || segment == '.envrc' || segment == '.flaskenv') return true;
+    if (segment.startsWith('.env.') &&
+        segment != '.env.example' &&
+        segment != '.env.sample') return true;
+    return segment == '.npmrc' ||
+        segment == '.pypirc' ||
+        segment == '.netrc' ||
+        segment == '.git-credentials' ||
+        segment == 'credentials.json' ||
+        segment == 'secrets.json' ||
+        segment == 'service-account.json' ||
+        segment == 'id_rsa' ||
+        segment == 'id_ed25519' ||
+        segment.endsWith('.pem') ||
+        segment.endsWith('.p12') ||
+        segment.endsWith('.pfx') ||
+        segment.endsWith('.jks') ||
+        segment.endsWith('.keystore') ||
+        segment.endsWith('.key');
+  });
+}
+
 class CoderChatScreen extends ConsumerStatefulWidget {
   const CoderChatScreen({
     super.key,
@@ -524,6 +553,7 @@ class _CoderChatScreenState extends ConsumerState<CoderChatScreen> {
       final files = (data['files'] as List? ?? [])
           .whereType<Map>()
           .map((row) => FileItem.fromJson(Map<String, dynamic>.from(row)))
+          .where((file) => !_isSensitiveWorkspacePath(file.path))
           .toList();
 
       if (!mounted) return;
@@ -593,7 +623,6 @@ class _CoderChatScreenState extends ConsumerState<CoderChatScreen> {
         'go',
         'rs',
         'swift',
-        'env',
         'toml',
         'gradle',
         'properties',
@@ -607,6 +636,10 @@ class _CoderChatScreenState extends ConsumerState<CoderChatScreen> {
         throw Exception(
           'Por ahora Coder admite archivos de texto y código en la vista previa.',
         );
+      }
+
+      if (_isSensitiveWorkspacePath(picked.name)) {
+        throw Exception('No adjuntes archivos .env, claves privadas ni credenciales a Coder.');
       }
 
       final file = File(picked.path!);
@@ -2581,6 +2614,7 @@ class _CoderChatScreenState extends ConsumerState<CoderChatScreen> {
     final directFiles = <FileItem>[];
 
     for (final file in _files) {
+      if (_isSensitiveWorkspacePath(file.path)) continue;
       final path = file.path
           .replaceAll('\\', '/')
           .replaceAll(RegExp(r'/+'), '/')
