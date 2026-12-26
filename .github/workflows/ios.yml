@@ -60,6 +60,7 @@ jobs:
           mkdir -p build/ios/package
           ditto -c -k --sequesterRsrc --keepParent "$APP" build/ios/package/Numination-iOS-unsigned.zip
           shasum -a 256 build/ios/package/Numination-iOS-unsigned.zip | awk '{print $1 "  Numination-iOS-unsigned.zip"}' > build/ios/package/SHA256SUMS-ios.txt
+          unzip -t build/ios/package/Numination-iOS-unsigned.zip >/dev/null
 
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -69,3 +70,18 @@ jobs:
             build/ios/package/SHA256SUMS-ios.txt
           if-no-files-found: error
           retention-days: 30
+
+      - name: Download iOS artifact for integrity check
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: Numination-iOS-Unsigned
+          path: build/ios/artifact-verification
+
+      - name: Verify downloaded iOS archive
+        run: |
+          set -euo pipefail
+          cd build/ios/artifact-verification
+          test -s Numination-iOS-unsigned.zip
+          test -s SHA256SUMS-ios.txt
+          unzip -t Numination-iOS-unsigned.zip >/dev/null
+          shasum -a 256 -c SHA256SUMS-ios.txt
