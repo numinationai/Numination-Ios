@@ -2543,8 +2543,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                                       Text(
                                         isMobile
                                             ? (english
-                                                  ? 'What’s on your mind?'
-                                                  : '¿Qué tienes en mente?')
+                                                  ? 'How can I help you today?'
+                                                  : '¿En qué puedo ayudarte hoy?')
                                             : (english
                                                   ? 'Ready when you are.'
                                                   : 'Listo cuando quieras.'),
@@ -2750,7 +2750,7 @@ class _TopBar extends ConsumerWidget {
     final desktop = !phonePlatform && MediaQuery.sizeOf(context).width >= 1100;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+      padding: EdgeInsets.fromLTRB(12, desktop ? 10 : 0, 12, desktop ? 8 : 0),
       child: Row(
         children: [
           if (desktop) ...[
