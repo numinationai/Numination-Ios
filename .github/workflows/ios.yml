@@ -72,7 +72,7 @@ jobs:
           retention-days: 30
 
       - name: Download iOS artifact for integrity check
-        uses: actions/download-artifact@v8.0.2
+        uses: actions/download-artifact@v7.0.2
         with:
           name: Numination-iOS-Unsigned
           path: build/ios/artifact-verification
@@ -85,3 +85,40 @@ jobs:
           test -s SHA256SUMS-ios.txt
           unzip -t Numination-iOS-unsigned.zip >/dev/null
           shasum -a 256 -c SHA256SUMS-ios.txt
+
+  publish-release:
+    name: Publish iOS app ZIP
+    needs: ios
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download iOS app package
+        uses: actions/download-artifact@v7.0.2
+        with:
+          name: Numination-iOS-Unsigned
+          path: release-assets
+
+      - name: Verify iOS ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          test -s Numination-iOS-unsigned.zip
+          test -s SHA256SUMS-ios.txt
+          unzip -t Numination-iOS-unsigned.zip >/dev/null
+          shasum -a 256 -c SHA256SUMS-ios.txt
+
+      - name: Publish iOS ZIP on GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="v1.0.${{ github.run_number }}"
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Numination iOS $TAG" --notes "Paquete iOS de Numination sin firma de código."
+          fi
+          gh release upload "$TAG" release-assets/Numination-iOS-unsigned.zip release-assets/SHA256SUMS-ios.txt --repo "$GITHUB_REPOSITORY" --clobber
