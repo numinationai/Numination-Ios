@@ -80,7 +80,7 @@ class AppPalette {
       textPrimary: const Color(0xFFF5F5F7),
       textSecondary: const Color(0xFFA1A1A6),
       border: const Color(0xFF333336),
-      accent: const Color(0xFF0A84FF),
+      accent: const Color(0xFF8E8E93),
       isDark: true,
     );
   }
