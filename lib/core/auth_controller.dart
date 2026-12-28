@@ -163,7 +163,14 @@ class AuthController extends Notifier<AuthState> with WidgetsBindingObserver {
           return;
         }
 
-        state = const AuthInitial();
+        // Keep the current screen mounted for token refreshes and other
+        // background auth events. Only show the splash for first auth
+        // resolution or when the active account changes.
+        final currentState = state;
+        if (currentState is! AuthAuthenticated ||
+            currentState.userId != session.user.id) {
+          state = const AuthInitial();
+        }
         unawaited(_syncWithBackend(session.user));
       },
       onError: (Object _, StackTrace _) {
@@ -292,7 +299,11 @@ class AuthController extends Notifier<AuthState> with WidgetsBindingObserver {
     }
 
     ApiClient.setToken(session.accessToken);
-    state = const AuthInitial();
+    final currentState = state;
+    if (currentState is! AuthAuthenticated ||
+        currentState.userId != session.user.id) {
+      state = const AuthInitial();
+    }
     await _syncWithBackend(session.user);
   }
 
