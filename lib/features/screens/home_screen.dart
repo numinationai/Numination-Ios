@@ -138,6 +138,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   final FocusNode _messageFocusNode = FocusNode();
   final stt.SpeechToText _speech = stt.SpeechToText();
+  late List<_PromptStarter> _mobilePromptStarters;
 
   String _composerHint = '¿Qué quieres resolver hoy?';
   bool _webSearchForNextMessage = false;
@@ -279,6 +280,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   @override
   void initState() {
     super.initState();
+    _mobilePromptStarters = _createMobilePromptStarters();
     _messageController.addListener(_onComposerChanged);
 
     _rotateComposerHint();
@@ -387,6 +389,68 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     }
   }
 
+
+  List<_PromptStarter> _createMobilePromptStarters() {
+    final english = AppErrorMessages.isEnglish;
+    const topicsEs = <String>[
+      'una app móvil', 'un proyecto de software', 'un negocio digital',
+      'una tarea escolar', 'un artículo', 'una presentación', 'un sitio web',
+      'una base de datos', 'una idea creativa', 'un problema técnico',
+      'un plan de estudio', 'un documento', 'una investigación',
+      'una automatización', 'una estrategia de lanzamiento',
+    ];
+    const topicsEn = <String>[
+      'a mobile app', 'a software project', 'a digital business',
+      'a school assignment', 'an article', 'a presentation', 'a website',
+      'a database', 'a creative idea', 'a technical problem', 'a study plan',
+      'a document', 'a research topic', 'an automation', 'a launch strategy',
+    ];
+    const actionsEs = <(String, String)>[
+      ('Diseña', 'Diseña {topic} y propón una estructura clara.'),
+      ('Explícame', 'Explícame {topic} con ejemplos sencillos.'),
+      ('Crea un plan para', 'Crea un plan paso a paso para {topic}.'),
+      ('Mejora', 'Analiza y mejora {topic}; señala cambios concretos.'),
+      ('Resume', 'Resume la información clave sobre {topic}.'),
+      ('Investiga', 'Investiga {topic} y organiza los hallazgos.'),
+      ('Compara', 'Compara alternativas para {topic} con ventajas y desventajas.'),
+      ('Revisa', 'Revisa {topic}, detecta errores y recomienda soluciones.'),
+      ('Dame ideas para', 'Propón cinco ideas originales relacionadas con {topic}.'),
+      ('Organiza', 'Organiza {topic} en tareas y prioridades.'),
+    ];
+    const actionsEn = <(String, String)>[
+      ('Design', 'Design {topic} and propose a clear structure.'),
+      ('Explain', 'Explain {topic} with simple examples.'),
+      ('Plan', 'Create a step-by-step plan for {topic}.'),
+      ('Improve', 'Analyze and improve {topic}; suggest concrete changes.'),
+      ('Summarize', 'Summarize the key information about {topic}.'),
+      ('Research', 'Research {topic} and organize the findings.'),
+      ('Compare', 'Compare alternatives for {topic}, including trade-offs.'),
+      ('Review', 'Review {topic}, find issues, and recommend fixes.'),
+      ('Brainstorm', 'Suggest five original ideas related to {topic}.'),
+      ('Organize', 'Organize {topic} into tasks and priorities.'),
+    ];
+
+    final topics = english ? topicsEn : topicsEs;
+    final actions = english ? actionsEn : actionsEs;
+    final items = <_PromptStarter>[];
+
+    for (final action in actions) {
+      for (final topic in topics) {
+        items.add(
+          _PromptStarter(
+            label: '${action.$1} $topic',
+            prompt: action.$2.replaceAll('{topic}', topic),
+            icon: LucideIcons.lightbulb,
+          ),
+        );
+      }
+    }
+
+    items.shuffle(math.Random());
+    return items;
+  }
+
+  
   List<_PromptStarter> get _promptStarters {
     final english = AppErrorMessages.isEnglish;
     final items = english
@@ -2229,6 +2293,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final isMobile = isPhonePlatform || MediaQuery.sizeOf(context).width < 520;
     final english = AppErrorMessages.isEnglish;
     final email = auth is AuthAuthenticated ? auth.email : '';
+    final mobilePromptStarters = _mobilePromptStarters;
+    final firstSuggestionRow = <_PromptStarter>[
+      for (var index = 0; index < mobilePromptStarters.length; index += 2)
+        mobilePromptStarters[index],
+    ];
+    final secondSuggestionRow = <_PromptStarter>[
+      for (var index = 1; index < mobilePromptStarters.length; index += 2)
+        mobilePromptStarters[index],
+    ];
 
     final availableModes =
         ref.watch(aiModesControllerProvider).value ?? const <AiModeConfig>[];
@@ -2366,6 +2439,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                     onNewChatTap: _startNewChat,
                     onNotificationsTap: _openNotifications,
                   ),
+                  if (isMobile)
+                    Divider(
+                      height: 1,
+                      thickness: 0.6,
+                      color: palette.border.withValues(alpha: 0.55),
+                    ),
                   Expanded(
                     child: Listener(
                       behavior: HitTestBehavior.translucent,
@@ -2449,8 +2528,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                                     },
                                   ),
                           ),
-                          if (!isMobile &&
-                              !_hasNoCredits &&
+                          if (!_hasNoCredits &&
                               !_isLoadingHistory &&
                               _messages.isEmpty)
                             Positioned.fill(
@@ -2479,91 +2557,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                                         ),
                                       ),
                                       if (isMobile) ...[
-                                        const SizedBox(height: 8),
-                                        Text(
-                                          english
-                                              ? 'Ask a question, explore an idea, or start something new.'
-                                              : 'Pregunta, explora una idea o empieza algo nuevo.',
-                                          textAlign: TextAlign.center,
-                                          style: TextStyle(
-                                            color: palette.textSecondary,
-                                            fontSize: 13,
-                                          ),
+                                        const SizedBox(height: 22),
+                                        _SuggestionMarquee(
+                                          starters: firstSuggestionRow,
+                                          onSelect: _selectPromptStarter,
+                                          palette: palette,
                                         ),
-                                        const SizedBox(height: 24),
-                                        SizedBox(
-                                          height: 78,
-                                          child: ListView.separated(
-                                            scrollDirection: Axis.horizontal,
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 4,
-                                            ),
-                                            itemCount: 3,
-                                            separatorBuilder: (_, _) =>
-                                                const SizedBox(width: 9),
-                                            itemBuilder: (context, index) {
-                                              final starter =
-                                                  _promptStarters[index];
-                                              return SizedBox(
-                                                width: 148,
-                                                child: OutlinedButton(
-                                                  onPressed: () =>
-                                                      _selectPromptStarter(
-                                                        starter,
-                                                      ),
-                                                  style: OutlinedButton.styleFrom(
-                                                    alignment:
-                                                        Alignment.centerLeft,
-                                                    padding:
-                                                        const EdgeInsets.symmetric(
-                                                          horizontal: 12,
-                                                          vertical: 10,
-                                                        ),
-                                                    side: BorderSide(
-                                                      color: palette.border,
-                                                    ),
-                                                    backgroundColor:
-                                                        palette.surface,
-                                                    foregroundColor:
-                                                        palette.textPrimary,
-                                                    shape: RoundedRectangleBorder(
-                                                      borderRadius:
-                                                          BorderRadius.circular(
-                                                            16,
-                                                          ),
-                                                    ),
-                                                  ),
-                                                  child: Column(
-                                                    crossAxisAlignment:
-                                                        CrossAxisAlignment
-                                                            .start,
-                                                    mainAxisAlignment:
-                                                        MainAxisAlignment
-                                                            .center,
-                                                    children: [
-                                                      Icon(
-                                                        starter.icon,
-                                                        size: 17,
-                                                        color: palette.accent,
-                                                      ),
-                                                      const SizedBox(height: 6),
-                                                      Text(
-                                                        starter.label,
-                                                        maxLines: 1,
-                                                        overflow: TextOverflow
-                                                            .ellipsis,
-                                                        style: const TextStyle(
-                                                          fontSize: 11,
-                                                          fontWeight:
-                                                              FontWeight.w600,
-                                                        ),
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ),
-                                              );
-                                            },
-                                          ),
+                                        const SizedBox(height: 9),
+                                        _SuggestionMarquee(
+                                          starters: secondSuggestionRow,
+                                          onSelect: _selectPromptStarter,
+                                          palette: palette,
+                                          reverse: true,
                                         ),
                                       ] else ...[
                                         const SizedBox(height: 12),
@@ -2604,6 +2609,118 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 }
+
+
+class _SuggestionMarquee extends StatefulWidget {
+  const _SuggestionMarquee({
+    required this.starters,
+    required this.onSelect,
+    required this.palette,
+    this.reverse = false,
+  });
+
+  final List<_PromptStarter> starters;
+  final ValueChanged<_PromptStarter> onSelect;
+  final AppPalette palette;
+  final bool reverse;
+
+  @override
+  State<_SuggestionMarquee> createState() => _SuggestionMarqueeState();
+}
+
+class _SuggestionMarqueeState extends State<_SuggestionMarquee>
+    with WidgetsBindingObserver {
+  final ScrollController _controller = ScrollController();
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _startScrolling();
+  }
+
+  void _startScrolling() {
+    _timer?.cancel();
+    _timer = Timer.periodic(const Duration(milliseconds: 16), (_) {
+      if (!mounted || !_controller.hasClients || widget.starters.isEmpty) {
+        return;
+      }
+
+      final halfway = _controller.position.maxScrollExtent / 2;
+      if (halfway <= 0) return;
+
+      final next = _controller.offset + (widget.reverse ? -0.55 : 0.55);
+      if (widget.reverse) {
+        if (next <= 0) {
+          _controller.jumpTo(halfway);
+        } else {
+          _controller.jumpTo(next);
+        }
+      } else if (next >= halfway) {
+        _controller.jumpTo(0);
+      } else {
+        _controller.jumpTo(next);
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _startScrolling();
+    } else {
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _timer?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 38,
+      child: ListView.builder(
+        controller: _controller,
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        itemCount: widget.starters.length * 2,
+        itemBuilder: (context, index) {
+          final starter = widget.starters[index % widget.starters.length];
+          return Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: ActionChip(
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              label: Text(
+                starter.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              onPressed: () => widget.onSelect(starter),
+              backgroundColor: widget.palette.surface,
+              side: BorderSide(color: widget.palette.border),
+              labelStyle: TextStyle(
+                color: widget.palette.textSecondary,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 5),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
 
 class _TopBar extends ConsumerWidget {
   const _TopBar({
