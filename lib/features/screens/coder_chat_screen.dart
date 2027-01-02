@@ -191,6 +191,7 @@ class _CoderChatScreenState extends ConsumerState<CoderChatScreen> {
   FileItem? _desktopSelectedFile;
   int _mobileCoderTab = 0;
   FileItem? _mobileSelectedFile;
+  final List<FileItem> _mobileOpenFiles = [];
   bool _overthink = false;
   bool _approvalRequired = false;
   bool _hasChanges = false;
@@ -1494,7 +1495,7 @@ class _CoderChatScreenState extends ConsumerState<CoderChatScreen> {
     }
   }
 
-  Future<void> _sendMessage() async {
+  Future<void> _sendMessage({bool keepMobileEditor = false}) async {
     final text = _messageController.text.trim();
     final attachments = List<_CoderAttachment>.from(_pendingAttachments);
 
@@ -1569,7 +1570,7 @@ class _CoderChatScreenState extends ConsumerState<CoderChatScreen> {
       _pendingAttachments.clear();
       _messageController.clear();
       _hasCompletedCoderTurn = false;
-      _mobileCoderTab = 0;
+      _mobileCoderTab = keepMobileEditor ? 1 : 0;
       _isSending = true;
       _generationToken = token;
       _errorText = null;
@@ -2322,9 +2323,141 @@ class _CoderChatScreenState extends ConsumerState<CoderChatScreen> {
     if (file.isDirectory) return;
     _closeFileDrawerIfOpen();
     setState(() {
+      final openIndex = _mobileOpenFiles.indexWhere((item) => item.id == file.id);
+      if (openIndex >= 0) {
+        _mobileOpenFiles[openIndex] = file;
+      } else {
+        _mobileOpenFiles.add(file);
+      }
       _mobileSelectedFile = file;
-      _mobileCoderTab = _hasCompletedCoderTurn ? 1 : 0;
+      _mobileCoderTab = 1;
     });
+  }
+
+  void _selectOpenMobileFile(FileItem file) {
+    setState(() {
+      _mobileSelectedFile = file;
+      _mobileCoderTab = 1;
+    });
+  }
+
+  void _closeMobileFile(FileItem file) {
+    unawaited(_persistAndCloseMobileFile(file));
+  }
+
+  Future<void> _persistAndCloseMobileFile(FileItem file) async {
+    final latestIndex = _files.indexWhere((item) => item.id == file.id);
+    final latest = latestIndex >= 0 ? _files[latestIndex] : file;
+    try {
+      final response = await ApiClient.put(
+        '/projects/${Uri.encodeComponent(widget.projectId)}/files/${Uri.encodeComponent(latest.id)}',
+        {'content': latest.content},
+      );
+      ApiClient.decode(response);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error is ApiException
+                ? error.message
+                : 'No se pudieron guardar los cambios de ${file.name}.',
+          ),
+        ),
+      );
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _mobileOpenFiles.removeWhere((item) => item.id == file.id);
+      if (_mobileSelectedFile?.id == file.id) {
+        _mobileSelectedFile = _mobileOpenFiles.isEmpty
+            ? null
+            : _mobileOpenFiles.last;
+      }
+    });
+  }
+
+  Future<void> _openMobileFilePicker() async {
+    final palette = ref.read(appPaletteProvider);
+    final files = _files.where((file) => !file.isDirectory).toList()
+      ..sort((a, b) => a.path.toLowerCase().compareTo(b.path.toLowerCase()));
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: palette.surface,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: SizedBox(
+          height: min(MediaQuery.sizeOf(sheetContext).height * 0.72, 560),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
+                child: Row(
+                  children: [
+                    const Icon(LucideIcons.folderOpen, size: 18),
+                    const SizedBox(width: 9),
+                    const Expanded(
+                      child: Text(
+                        'Archivos del proyecto',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Cerrar',
+                      onPressed: () => Navigator.pop(sheetContext),
+                      icon: const Icon(LucideIcons.x),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: files.isEmpty
+                    ? const Center(child: Text('El proyecto aún no tiene archivos.'))
+                    : ListView.separated(
+                        itemCount: files.length,
+                        separatorBuilder: (_, _) => const Divider(height: 1),
+                        itemBuilder: (context, index) {
+                          final file = files[index];
+                          final isOpen = _mobileOpenFiles.any((item) => item.id == file.id);
+                          return ListTile(
+                            leading: const Icon(LucideIcons.fileCode2),
+                            title: Text(file.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                            subtitle: Text(file.path, maxLines: 1, overflow: TextOverflow.ellipsis),
+                            trailing: isOpen
+                                ? const Icon(LucideIcons.check, size: 18)
+                                : const Icon(LucideIcons.arrowUpRight, size: 18),
+                            onTap: () {
+                              Navigator.pop(sheetContext);
+                              _selectMobileFile(file);
+                            },
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _sendEditorPrompt(String prompt) async {
+    final filePath = _mobileSelectedFile?.path;
+    _messageController.text = filePath == null
+        ? prompt
+        : 'Trabaja sobre el archivo "$filePath". Solicitud: $prompt';
+    await _sendMessage(keepMobileEditor: true);
+  }
+
+  String? get _latestCoderMessage {
+    for (final message in _messages.reversed) {
+      if (!message.fromUser && message.text.trim().isNotEmpty) {
+        return message.text;
+      }
+    }
+    return null;
   }
 
   void _updateDesktopFile(FileItem editedFile) {
@@ -2342,6 +2475,13 @@ class _CoderChatScreenState extends ConsumerState<CoderChatScreen> {
       } else {
         _files.add(editedFile);
       }
+      final mobileIndex = _mobileOpenFiles.indexWhere(
+        (item) => item.id == editedFile.id,
+      );
+      if (mobileIndex >= 0) _mobileOpenFiles[mobileIndex] = editedFile;
+      if (_mobileSelectedFile?.id == editedFile.id) {
+        _mobileSelectedFile = editedFile;
+      }
       _lastDeletedPaths.remove(editedFile.path);
       if (!_lastChangedPaths.contains(editedFile.path)) {
         _lastChangedPaths.add(editedFile.path);
@@ -2350,6 +2490,23 @@ class _CoderChatScreenState extends ConsumerState<CoderChatScreen> {
       _publishedBranch = null;
       _desktopSelectedFile = editedFile;
     });
+  }
+
+  Future<void> _sendEditorPrompt(String prompt) async {
+    final filePath = _mobileSelectedFile?.path;
+    _messageController.text = filePath == null
+        ? prompt
+        : 'Trabaja sobre el archivo "$filePath". Solicitud: $prompt';
+    await _sendMessage(keepMobileEditor: true);
+  }
+
+  String? get _latestCoderMessage {
+    for (final message in _messages.reversed) {
+      if (!message.fromUser && message.text.trim().isNotEmpty) {
+        return message.text;
+      }
+    }
+    return null;
   }
 
   Future<void> _openCodeEditor(FileItem file) async {
@@ -2988,105 +3145,79 @@ class _CoderChatScreenState extends ConsumerState<CoderChatScreen> {
 
   Widget _buildMobileCodeWorkspace(AppPalette palette) {
     final selectedFile = _mobileSelectedFile;
-    return Column(
-      children: [
-        Container(
-          height: 52,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          decoration: BoxDecoration(
-            color: palette.surface,
-            border: Border(bottom: BorderSide(color: palette.border)),
-          ),
-          child: Row(
-            children: [
-              if (selectedFile != null)
-                IconButton(
-                  tooltip: 'Volver a los archivos',
-                  onPressed: () => setState(() => _mobileSelectedFile = null),
-                  icon: const Icon(LucideIcons.arrowLeft, size: 19),
-                ),
-              Icon(
-                selectedFile == null
-                    ? LucideIcons.folder
-                    : LucideIcons.fileCode2,
-                size: 18,
-                color: palette.accent,
+    final activeIndex = selectedFile == null
+        ? 0
+        : _mobileOpenFiles.indexWhere((item) => item.id == selectedFile.id);
+    return selectedFile != null && _mobileOpenFiles.isNotEmpty
+        ? IndexedStack(
+            index: activeIndex < 0 ? 0 : activeIndex,
+            children: _mobileOpenFiles.map((file) {
+              return CoderEditorScreen(
+                key: ValueKey('mobile-${file.id}'),
+                projectId: widget.projectId,
+                projectName: widget.projectName,
+                file: file,
+                embedded: true,
+                showWorkspaceTabs: true,
+                mobileIntegrated: true,
+                openFiles: _mobileOpenFiles,
+                onFileChanged: _updateDesktopFile,
+                onSelectOpenFile: _selectOpenMobileFile,
+                onCloseOpenFile: _closeMobileFile,
+                onBackToChat: () => setState(() => _mobileCoderTab = 0),
+                onOpenFiles: _openMobileFilePicker,
+                onMobilePreviewRequested: () async {
+                  setState(() => _mobileCoderTab = 2);
+                },
+                onAskCoder: _sendEditorPrompt,
+                onAttachFile: _attachFile,
+                latestCoderMessage: _latestCoderMessage,
+                coderIsWorking: _isSending,
+                attachmentCount: _pendingAttachments.length,
+              );
+            }).toList(growable: false),
+          )
+        : _loadingFiles
+        ? const Center(child: NumiSkeleton(kind: NumiSkeletonKind.files))
+        : _files.isEmpty
+        ? Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                _errorText ?? 'Este proyecto aún no tiene archivos.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: palette.textSecondary),
               ),
-              const SizedBox(width: 9),
-              Expanded(
-                child: Text(
-                  selectedFile?.path ?? 'Archivos del proyecto',
+            ),
+          )
+        : ListView.separated(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            itemCount: _files.length,
+            separatorBuilder: (_, _) =>
+                Divider(height: 1, indent: 58, color: palette.border),
+            itemBuilder: (context, index) {
+              final file = _files[index];
+              return ListTile(
+                minVerticalPadding: 8,
+                leading: Icon(
+                  file.isDirectory
+                      ? LucideIcons.folder
+                      : LucideIcons.fileCode2,
+                  color: palette.textSecondary,
+                ),
+                title: Text(
+                  file.path,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: palette.textPrimary,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 14,
-                  ),
+                  style: TextStyle(color: palette.textPrimary),
                 ),
-              ),
-              if (selectedFile == null)
-                Text(
-                  '${_files.where((file) => !file.isDirectory).length}',
-                  style: TextStyle(color: palette.textSecondary, fontSize: 12),
-                ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: selectedFile != null
-              ? CoderEditorScreen(
-                  key: ValueKey('mobile-${selectedFile.id}'),
-                  projectId: widget.projectId,
-                  projectName: widget.projectName,
-                  file: selectedFile,
-                  embedded: true,
-                  onFileChanged: _updateDesktopFile,
-                )
-              : _loadingFiles
-              ? const Center(child: NumiSkeleton(kind: NumiSkeletonKind.files))
-              : _files.isEmpty
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Text(
-                      _errorText ?? 'Este proyecto aún no tiene archivos.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: palette.textSecondary),
-                    ),
-                  ),
-                )
-              : ListView.separated(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  itemCount: _files.length,
-                  separatorBuilder: (_, _) =>
-                      Divider(height: 1, indent: 58, color: palette.border),
-                  itemBuilder: (context, index) {
-                    final file = _files[index];
-                    return ListTile(
-                      minVerticalPadding: 8,
-                      leading: Icon(
-                        file.isDirectory
-                            ? LucideIcons.folder
-                            : LucideIcons.fileCode2,
-                        color: palette.textSecondary,
-                      ),
-                      title: Text(
-                        file.path,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: palette.textPrimary),
-                      ),
-                      trailing: file.isDirectory
-                          ? const Icon(LucideIcons.chevronRight, size: 18)
-                          : null,
-                      onTap: () => _selectMobileFile(file),
-                    );
-                  },
-                ),
-        ),
-      ],
-    );
+                trailing: file.isDirectory
+                    ? const Icon(LucideIcons.chevronRight, size: 18)
+                    : null,
+                onTap: () => _selectMobileFile(file),
+              );
+            },
+          );
   }
 
   Widget _buildMobilePreviewWorkspace(CoderPreviewState previewState) => Center(
