@@ -1235,6 +1235,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       });
 
       _scrollToBottom();
+      unawaited(_resumeActiveChatGeneration(chat.id, loadRevision));
     } catch (_) {
       if (!mounted ||
           loadRevision != _chatLoadRevision ||
@@ -1254,6 +1255,153 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             ),
           );
       });
+    }
+  }
+
+  Future<void> _resumeActiveChatGeneration(
+    String chatId,
+    int loadRevision,
+  ) async {
+    ApiCancelToken? resumeToken;
+    try {
+      final response = await ApiClient.get(
+        '/ai/chats/${Uri.encodeComponent(chatId)}/active-job',
+      );
+      final data = ApiClient.decode(response) as Map<String, dynamic>;
+      if (data['active'] != true || data['job'] is! Map) return;
+
+      final job = Map<String, dynamic>.from(data['job'] as Map);
+      final jobId = job['jobId']?.toString() ?? '';
+      final prompt = job['prompt']?.toString() ?? '';
+      var responseText = job['streamText']?.toString() ?? '';
+      if (jobId.isEmpty || prompt.trim().isEmpty) return;
+      if (!mounted ||
+          loadRevision != _chatLoadRevision ||
+          _activeChatId != chatId) {
+        return;
+      }
+
+      final token = ApiCancelToken();
+      resumeToken = token;
+      final userIndex = _messages.length;
+      final assistantIndex = userIndex + 1;
+      setState(() {
+        _messages.add(ChatMessage(
+          text: prompt,
+          fromUser: true,
+          chatId: chatId,
+        ));
+        _messages.add(ChatMessage(
+          text: responseText,
+          fromUser: false,
+          chatId: chatId,
+        ));
+        _isSending = true;
+        _generationToken = token;
+        _animatedAssistantMessageId = null;
+        _currentActivities.clear();
+        _activityExpanded = false;
+        _isSearchingWebForCurrentRequest = false;
+      });
+      _scrollToBottom();
+
+      var completed = false;
+      await for (final event in ApiClient.watchQueuedProgress(
+        jobId,
+        token,
+        initialText: responseText,
+      )) {
+        if (token.isCancelled) throw const ApiRequestCancelled();
+        final eventName = event['event']?.toString() ?? '';
+        final rawPayload = event['data'];
+        final payload = rawPayload is Map
+            ? Map<String, dynamic>.from(rawPayload)
+            : <String, dynamic>{};
+
+        if (eventName == 'delta') {
+          final delta = payload['text']?.toString() ?? '';
+          if (delta.isEmpty) continue;
+          responseText += delta;
+          if (mounted &&
+              identical(_generationToken, token) &&
+              _activeChatId == chatId &&
+              assistantIndex < _messages.length) {
+            setState(() {
+              _messages[assistantIndex] = ChatMessage(
+                text: responseText,
+                fromUser: false,
+                chatId: chatId,
+              );
+            });
+            _scrollToBottom();
+          }
+        } else if (eventName == 'done') {
+          completed = true;
+          final finalText = payload['response']?.toString();
+          if (finalText != null && finalText.isNotEmpty) {
+            responseText = finalText;
+          }
+          if (mounted &&
+              identical(_generationToken, token) &&
+              _activeChatId == chatId) {
+            setState(() {
+              if (userIndex < _messages.length) {
+                _messages[userIndex] = ChatMessage(
+                  text: prompt,
+                  fromUser: true,
+                  id: payload['userMessageId']?.toString(),
+                  chatId: chatId,
+                );
+              }
+              if (assistantIndex < _messages.length) {
+                _messages[assistantIndex] = ChatMessage(
+                  text: responseText,
+                  fromUser: false,
+                  id: payload['assistantMessageId']?.toString(),
+                  chatId: chatId,
+                  memorySaved: payload['memorySaved'] == true,
+                  memoryId: payload['memoryId']?.toString(),
+                  memoryTitle: payload['memoryTitle']?.toString(),
+                  memoryContent: payload['memoryContent']?.toString(),
+                );
+              }
+              if (payload['chatTitle']?.toString().trim().isNotEmpty == true) {
+                _chatRevision++;
+              }
+              _animatedAssistantMessageId =
+                  payload['assistantMessageId']?.toString();
+            });
+          }
+        }
+      }
+
+      if (!completed && responseText.trim().isEmpty) {
+        throw const ApiException(
+          502,
+          'La generación terminó sin devolver una respuesta.',
+        );
+      }
+    } on ApiRequestCancelled {
+      // Se ha detenido únicamente el seguimiento local; el trabajo del servidor continúa.
+    } catch (error) {
+      if (mounted &&
+          loadRevision == _chatLoadRevision &&
+          _activeChatId == chatId) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text('No se pudo recuperar el progreso: $error')),
+        );
+      }
+    } finally {
+      if (mounted &&
+          resumeToken != null &&
+          identical(_generationToken, resumeToken) &&
+          _activeChatId == chatId &&
+          loadRevision == _chatLoadRevision) {
+        setState(() {
+          _isSending = false;
+          _generationToken = null;
+        });
+      }
     }
   }
 
@@ -1635,7 +1783,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     _scrollToBottom();
 
     String? requestChatId = _activeChatId;
-    var createdChat = false;
     var assistantIndex = -1;
     var responseText = '';
     List<Map<String, dynamic>> responseSources = const [];
@@ -1645,9 +1792,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     try {
       if (requestChatId == null) {
         final createRes = await ApiClient.post('/chats', {
-          'title': visibleText.length > 40
-              ? '${visibleText.substring(0, 40)}...'
-              : visibleText,
+          'title': 'Nueva conversación',
           'mode': _modeId,
         });
 
@@ -1655,14 +1800,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         final chat = Map<String, dynamic>.from(createData['chat'] as Map);
 
         requestChatId = '${chat['id']}';
-        createdChat = true;
 
         if (token.isCancelled ||
             !mounted ||
             !identical(_generationToken, token)) {
-          if (responseText.isEmpty) {
-            await _discardEmptyChat(requestChatId);
-          }
           throw const ApiRequestCancelled();
         }
 
@@ -1764,7 +1905,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
       _scrollToBottom();
 
-      await for (final event in ApiClient.postSse('/ai/chat/stream', {
+      await for (final event in ApiClient.postQueuedProgress('/ai/chat/queue', {
         'prompt': effectivePrompt,
         'mode': _modeId,
         'chatId': chatId,
@@ -1847,8 +1988,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             });
           }
           continue;
-        } else if (eventName == 'token') {
-          final delta = payload['delta']?.toString() ?? '';
+        } else if (eventName == 'token' || eventName == 'delta') {
+          final delta = (payload['delta'] ?? payload['text'])?.toString() ?? '';
           if (delta.isEmpty) continue;
 
           _isSearchingWebForCurrentRequest = false;
@@ -1965,13 +2106,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         );
       }
     } on ApiRequestCancelled {
-      if (createdChat &&
-          requestChatId != null &&
-          !streamCompleted &&
-          _activeChatId != requestChatId) {
-        await _discardEmptyChat(requestChatId);
-      }
-
       if (mounted &&
           _activeChatId == requestChatId &&
           assistantIndex >= 0 &&
@@ -1986,13 +2120,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           setState(() => _creditsBalance = 0);
         }
         await _loadCredits();
-      }
-
-      if (createdChat &&
-          requestChatId != null &&
-          !streamCompleted &&
-          _activeChatId != requestChatId) {
-        await _discardEmptyChat(requestChatId);
       }
 
       if (!mounted || token.isCancelled || _activeChatId != requestChatId) {
@@ -2026,13 +2153,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         );
       }
     } catch (_) {
-      if (createdChat &&
-          requestChatId != null &&
-          !streamCompleted &&
-          _activeChatId != requestChatId) {
-        await _discardEmptyChat(requestChatId);
-      }
-
       if (!mounted || token.isCancelled || _activeChatId != requestChatId) {
         return;
       }
