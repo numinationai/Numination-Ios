@@ -1969,7 +1969,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   (item) =>
                       (url.isNotEmpty && item['url'] == url) ||
                       (url.isEmpty &&
-                          item['url'] == null &&
+                          (item['url']?.toString().isEmpty ?? true) &&
+                          item['kind'] == kind &&
                           item['title'] == title),
                 );
                 final item = <String, dynamic>{
@@ -4058,7 +4059,7 @@ class _BottomInputBar extends ConsumerWidget {
                                     },
                                   ),
                                   toolButton(
-                                    icon: LucideIcons.brain,
+                                    icon: LucideIcons.sparkles,
                                     label: english
                                         ? 'Deep analysis'
                                         : 'Análisis profundo',
@@ -4384,7 +4385,7 @@ class _ThinkingMessage extends StatelessWidget {
         ? 'Buscando en la web'
         : hasSources
         ? 'Búsquedas (${activities.where((item) => item['url']?.toString().isNotEmpty == true).length})'
-        : 'Pensando';
+        : 'Generando respuesta';
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
       child: Column(
@@ -4399,7 +4400,7 @@ class _ThinkingMessage extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
-                    isSearching ? LucideIcons.globe : LucideIcons.brain,
+                    isSearching ? LucideIcons.globe : LucideIcons.sparkles,
                     size: 17,
                     color: color,
                   ),
@@ -4427,7 +4428,7 @@ class _ThinkingMessage extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.fromLTRB(28, 5, 8, 5),
                 child: Text(
-                  'Preparando la solicitud…',
+                  'La respuesta se está generando en el servidor.',
                   style: TextStyle(color: color, fontSize: 12),
                 ),
               )
@@ -4461,7 +4462,7 @@ class _ActivityDisclosureState extends State<_ActivityDisclosure> {
               (item['url']?.toString().isNotEmpty ?? false),
         )
         .length;
-    final title = sources > 0 ? 'Búsquedas ($sources)' : 'Pensando';
+    final title = sources > 0 ? 'Búsquedas ($sources)' : 'Generando respuesta';
     return Padding(
       padding: const EdgeInsets.only(bottom: 6, left: 3),
       child: Column(
@@ -4476,7 +4477,7 @@ class _ActivityDisclosureState extends State<_ActivityDisclosure> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
-                    sources > 0 ? LucideIcons.globe : LucideIcons.brain,
+                    sources > 0 ? LucideIcons.globe : LucideIcons.sparkles,
                     size: 16,
                     color: color,
                   ),
