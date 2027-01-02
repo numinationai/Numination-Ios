@@ -2492,23 +2492,6 @@ class _CoderChatScreenState extends ConsumerState<CoderChatScreen> {
     });
   }
 
-  Future<void> _sendEditorPrompt(String prompt) async {
-    final filePath = _mobileSelectedFile?.path;
-    _messageController.text = filePath == null
-        ? prompt
-        : 'Trabaja sobre el archivo "$filePath". Solicitud: $prompt';
-    await _sendMessage(keepMobileEditor: true);
-  }
-
-  String? get _latestCoderMessage {
-    for (final message in _messages.reversed) {
-      if (!message.fromUser && message.text.trim().isNotEmpty) {
-        return message.text;
-      }
-    }
-    return null;
-  }
-
   Future<void> _openCodeEditor(FileItem file) async {
     if (file.isDirectory) return;
     final result = await Navigator.of(context).push<CoderEditorResult>(
