@@ -529,7 +529,7 @@ class ApiClient {
     String path,
     Map<String, dynamic> body,
     ApiCancelToken token, {
-    Duration maxWait = const Duration(minutes: 10),
+    Duration maxWait = const Duration(minutes: 30),
     Duration pollInterval = const Duration(milliseconds: 800),
   }) async* {
     _invalidateModuleGetCacheForMutation(path);
@@ -540,13 +540,35 @@ class ApiClient {
     if (jobId.isEmpty) {
       throw ApiException(502, AppErrorMessages.invalidResponse);
     }
+
     yield {
-      'event': 'status',
-      'data': <String, dynamic>{'stage': 'queued'},
+      'event': 'job',
+      'data': <String, dynamic>{'jobId': jobId},
     };
+    yield* watchQueuedProgress(
+      jobId,
+      token,
+      maxWait: maxWait,
+      pollInterval: pollInterval,
+    );
+  }
+
+  /// Reanuda el seguimiento de un trabajo existente sin crear una segunda generación.
+  /// Cancelar el token solo detiene el seguimiento del cliente; no cancela el worker.
+  static Stream<Map<String, dynamic>> watchQueuedProgress(
+    String jobId,
+    ApiCancelToken token, {
+    String initialText = '',
+    Duration maxWait = const Duration(minutes: 30),
+    Duration pollInterval = const Duration(milliseconds: 800),
+  }) async* {
+    if (jobId.trim().isEmpty) {
+      throw ApiException(400, 'Identificador de trabajo vacío.');
+    }
+    if (token.isCancelled) throw const ApiRequestCancelled();
 
     final deadline = DateTime.now().add(maxWait);
-    var delivered = '';
+    var delivered = initialText;
     final delay = pollInterval < const Duration(milliseconds: 500)
         ? const Duration(milliseconds: 500)
         : pollInterval;
@@ -569,6 +591,7 @@ class ApiClient {
       if (decoded is! Map) {
         throw ApiException(502, AppErrorMessages.invalidResponse);
       }
+
       final snapshot = Map<String, dynamic>.from(decoded);
       final status = snapshot['status']?.toString();
       final partial = snapshot['streamText']?.toString() ?? '';
@@ -577,7 +600,7 @@ class ApiClient {
         if (!partial.startsWith(delivered)) {
           throw ApiException(
             502,
-            'El flujo de Coder se reinició inesperadamente.',
+            'El flujo de la respuesta se reinició inesperadamente.',
           );
         }
         if (partial.length > delivered.length) {
@@ -597,8 +620,7 @@ class ApiClient {
         }
         final finalResult = Map<String, dynamic>.from(result);
         final finalText = finalResult['response']?.toString() ?? '';
-        if (finalText.isNotEmpty &&
-            finalText.startsWith(delivered) &&
+        if (finalText.isNotEmpty && finalText.startsWith(delivered) &&
             finalText.length > delivered.length) {
           final delta = finalText.substring(delivered.length);
           delivered = finalText;
@@ -632,7 +654,7 @@ class ApiClient {
 
     throw const ApiException(
       504,
-      'Coder sigue procesando la solicitud. El trabajo continúa en segundo plano.',
+      'La generación continúa en el servidor. Vuelve a abrir esta conversación para consultar su estado.',
     );
   }
 
