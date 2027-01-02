@@ -35,6 +35,7 @@ class _SharedChatRoomScreenState
   List<SharedChatMember> _members = [];
   bool _loading = true;
   bool _sending = false;
+  bool _numinationReplyPending = false;
   String? _streamError;
 
   bool get _english => AppErrorMessages.isEnglish;
@@ -109,15 +110,21 @@ class _SharedChatRoomScreenState
     final content = _messageController.text.trim();
     if (content.isEmpty || _sending) return;
 
+    var shouldAskNumination = false;
+    String? sentMessageId;
     setState(() => _sending = true);
     try {
-      await _service.sendMessage(
+      sentMessageId = await _service.sendMessage(
         chatId: widget.chat.id,
         content: content,
       );
       if (!mounted) return;
       _messageController.clear();
       _scrollToBottom();
+      shouldAskNumination = SharedChatService.mentionsNumination(content);
+      if (shouldAskNumination) {
+        setState(() => _numinationReplyPending = true);
+      }
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -132,6 +139,33 @@ class _SharedChatRoomScreenState
       );
     } finally {
       if (mounted) setState(() => _sending = false);
+    }
+
+    if (shouldAskNumination && sentMessageId != null) {
+      unawaited(_askNumination(content, sentMessageId));
+    }
+  }
+
+  Future<void> _askNumination(String prompt, String messageId) async {
+    try {
+      await _service.askNumination(
+        chatId: widget.chat.id,
+        messageId: messageId,
+        prompt: prompt,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _english
+                ? 'Numination could not reply to this group message.'
+                : 'Numination no pudo responder en este grupo.',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _numinationReplyPending = false);
     }
   }
 
@@ -216,46 +250,6 @@ class _SharedChatRoomScreenState
       ),
       body: Column(
         children: [
-          Container(
-            margin: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
-            decoration: BoxDecoration(
-              color: palette.surface,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: palette.border),
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.lock_outline_rounded,
-                  size: 15,
-                  color: palette.textSecondary,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    _english
-                        ? 'Messages are visible only to group members.'
-                        : 'Los mensajes solo son visibles para los integrantes.',
-                    style: TextStyle(
-                      color: palette.textSecondary,
-                      fontSize: 11,
-                    ),
-                  ),
-                ),
-                Text(
-                  _members.length.toString() +
-                      '/' +
-                      widget.chat.maxMembers.toString(),
-                  style: TextStyle(
-                    color: palette.textSecondary,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
-            ),
-          ),
           Expanded(
             child: _loading
                 ? Center(
@@ -287,8 +281,15 @@ class _SharedChatRoomScreenState
                         : ListView.builder(
                             controller: _scrollController,
                             padding: const EdgeInsets.fromLTRB(16, 8, 16, 18),
-                            itemCount: _messages.length,
+                            itemCount: _messages.length +
+                                (_numinationReplyPending ? 1 : 0),
                             itemBuilder: (context, index) {
+                              if (index == _messages.length) {
+                                return _NuminationTypingIndicator(
+                                  palette: palette,
+                                  english: _english,
+                                );
+                              }
                               final message = _messages[index];
                               final senderId =
                                   message['sender_id']?.toString() ?? '';
@@ -336,6 +337,53 @@ class _SharedChatRoomScreenState
             onSend: _send,
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _NuminationTypingIndicator extends StatelessWidget {
+  const _NuminationTypingIndicator({
+    required this.palette,
+    required this.english,
+  });
+
+  final AppPalette palette;
+  final bool english;
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.only(top: 6, bottom: 6, right: 36),
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+        decoration: BoxDecoration(
+          color: palette.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: palette.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 13,
+              height: 13,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.7,
+                color: palette.accent,
+              ),
+            ),
+            const SizedBox(width: 9),
+            Text(
+              english ? 'Numination is typing…' : 'Numination está escribiendo…',
+              style: TextStyle(
+                color: palette.textSecondary,
+                fontSize: 12,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -397,9 +445,13 @@ class _SharedChatMessageBubble extends StatelessWidget {
         decoration: BoxDecoration(
           color: system ? palette.surfaceAlt : background,
           borderRadius: BorderRadius.only(
-            topLeft: Radius.circular(startsGroup ? 17 : 6),
+            topLeft: Radius.circular(isMine
+                ? (startsGroup ? 17 : 6)
+                : (startsGroup ? 17 : 6)),
             topRight: Radius.circular(startsGroup ? 17 : 6),
-            bottomLeft: Radius.circular(endsGroup ? 17 : 6),
+            bottomLeft: Radius.circular(isMine
+                ? (endsGroup ? 17 : 6)
+                : (endsGroup ? 17 : 6)),
             bottomRight: Radius.circular(endsGroup ? 17 : 6),
           ),
           border: Border.all(
