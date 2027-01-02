@@ -324,6 +324,34 @@ class _SharedChatInfoScreenState
                   ],
                 ),
               ),
+              const SizedBox(height: 8),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  TextButton.icon(
+                    onPressed: _loading ? null : _openMembers,
+                    icon: const Icon(Icons.people_alt_outlined, size: 17),
+                    label: Text(_english ? 'Members' : 'Integrantes'),
+                  ),
+                  if (widget.chat.canManage)
+                    TextButton.icon(
+                      onPressed: _working ? null : _generateInvite,
+                      icon: _working
+                          ? SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: palette.accent,
+                              ),
+                            )
+                          : const Icon(Icons.person_add_alt_1_rounded, size: 17),
+                      label: Text(_english ? 'Invite people' : 'Invitar personas'),
+                    ),
+                ],
+              ),
               if (!widget.chat.isOwner) ...[
                 const SizedBox(height: 18),
                 OutlinedButton.icon(
