@@ -2196,14 +2196,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     }
   }
 
-  Future<void> _discardEmptyChat(String chatId) async {
-    try {
-      await ApiClient.delete('/chats/${Uri.encodeComponent(chatId)}');
-    } catch (_) {
-      // La limpieza no debe ocultar el error original.
-    }
-  }
-
   void _copyMessage(ChatMessage message) {
     Clipboard.setData(ClipboardData(text: message.text));
 
