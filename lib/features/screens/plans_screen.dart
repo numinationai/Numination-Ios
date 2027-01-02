@@ -29,9 +29,10 @@ class _PlansScreenState extends State<PlansScreen> {
   String? _loadError;
   String? _workingPlanId;
 
-  String? _pendingPaypalPaymentId;
+  String? _pendingPaypalSubscriptionId;
   String? _pendingPaypalPlanTitle;
   bool _checkingPaypal = false;
+  Map<String, dynamic>? _activeSubscription;
 
   List<_BillingPlan> _plans = [];
   late final PageController _pageController;
@@ -105,6 +106,8 @@ class _PlansScreenState extends State<PlansScreen> {
         _loadingPlans = false;
       });
 
+      await _loadSubscription();
+
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !_pageController.hasClients) return;
         _pageController.jumpToPage(_selectedPage);
@@ -119,6 +122,179 @@ class _PlansScreenState extends State<PlansScreen> {
             : AppLocale.t('plans_load_failed');
       });
     }
+  }
+
+
+  Future<void> _loadSubscription() async {
+    try {
+      final response = await ApiClient.get('/payments/subscription');
+      final decoded = ApiClient.decode(response);
+      if (decoded is! Map) return;
+      final data = Map<String, dynamic>.from(decoded);
+      final raw = data['subscription'];
+      if (!mounted) return;
+      setState(() {
+        _activeSubscription = raw is Map
+            ? Map<String, dynamic>.from(raw)
+            : null;
+      });
+    } catch (_) {
+      // A subscription lookup failure must not block the plans screen.
+    }
+  }
+
+  Future<void> _verifyPaypalSubscription() async {
+    final hasPendingSubscription =
+        _pendingPaypalSubscriptionId != null ||
+        (_activeSubscription != null &&
+            _activeSubscription!['paidThisPeriod'] != true);
+    if (!hasPendingSubscription || _checkingPaypal) return;
+    setState(() => _checkingPaypal = true);
+    try {
+      final response = await ApiClient.get('/payments/subscription');
+      final decoded = ApiClient.decode(response);
+      if (decoded is! Map) {
+        throw const FormatException('No pudimos interpretar el estado de la suscripción.');
+      }
+      final data = Map<String, dynamic>.from(decoded);
+      final raw = data['subscription'];
+      final subscription = raw is Map
+          ? Map<String, dynamic>.from(raw)
+          : null;
+      if (!mounted) return;
+
+      if (subscription == null) {
+        _showMessage('PayPal todavía no registra la suscripción. Comprueba el pago más tarde.');
+      } else {
+        setState(() => _activeSubscription = subscription);
+        if (subscription['paidThisPeriod'] == true) {
+          setState(() {
+            _pendingPaypalSubscriptionId = null;
+            _pendingPaypalPlanTitle = null;
+          });
+          _showMessage('Suscripción confirmada. Tu plan y sus créditos están activos.');
+        } else {
+          _showMessage(
+            'PayPal todavía no confirma el primer cobro. El plan se activará cuando llegue la confirmación.',
+          );
+        }
+      }
+    } catch (error) {
+      _showMessage(
+        error is ApiException
+            ? error.message
+            : 'No pudimos verificar la suscripción. Inténtalo de nuevo.',
+      );
+    } finally {
+      if (mounted) setState(() => _checkingPaypal = false);
+    }
+  }
+
+  Future<void> _cancelPaypalSubscription() async {
+    if (_checkingPaypal) return;
+    setState(() => _checkingPaypal = true);
+    try {
+      final response = await ApiClient.post('/payments/paypal/cancel-subscription', {});
+      final decoded = ApiClient.decode(response);
+      if (decoded is! Map) {
+        throw const FormatException('PayPal devolvió una respuesta inválida.');
+      }
+      final data = Map<String, dynamic>.from(decoded);
+      if (data['cancelled'] != true) {
+        throw const FormatException('PayPal no confirmó la cancelación.');
+      }
+      await _loadSubscription();
+      _showMessage(
+        'Renovación cancelada. El acceso permanece hasta el final del período pagado.',
+      );
+    } catch (error) {
+      _showMessage(
+        error is ApiException
+            ? error.message
+            : 'No pudimos cancelar la suscripción. Inténtalo de nuevo.',
+      );
+    } finally {
+      if (mounted) setState(() => _checkingPaypal = false);
+    }
+  }
+
+  Widget _buildActiveSubscription() {
+    final subscription = _activeSubscription!;
+    final status = (subscription['status'] ?? '').toString().toUpperCase();
+    final tier = (subscription['planTier'] ?? 'Plan').toString();
+    final rawEnd = subscription['currentPeriodEnd']?.toString();
+    final end = rawEnd == null ? null : DateTime.tryParse(rawEnd)?.toLocal();
+    final endLabel = end == null
+        ? 'fecha pendiente de confirmación'
+        : end.toString().split('.').first;
+    final paid = subscription['paidThisPeriod'] == true;
+    final cancelled = status == 'CANCELLED' || status == 'EXPIRED';
+    final canCancel = !cancelled &&
+        ['ACTIVE', 'APPROVAL_PENDING', 'SUSPENDED', 'PAST_DUE'].contains(status);
+    final description = cancelled
+        ? 'Renovación cancelada. Acceso hasta: ' + endLabel
+        : paid
+            ? 'Activa · siguiente renovación prevista: ' + endLabel
+            : 'Pendiente de confirmar el primer cobro de PayPal.';
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(18, 0, 18, 8),
+      padding: const EdgeInsets.all(15),
+      decoration: BoxDecoration(
+        color: const Color(0xFF111111),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFF393939)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Suscripción ' + tier,
+            style: const TextStyle(
+              color: Color(0xFFF4F4F2),
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            description,
+            style: const TextStyle(
+              color: Color(0xFFB8B8B8),
+              fontSize: 12,
+              height: 1.4,
+            ),
+          ),
+          if (!paid && !cancelled) ...[
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: _checkingPaypal ? null : _verifyPaypalSubscription,
+                child: Text(
+                  _checkingPaypal ? 'Verificando...' : 'Verificar primer cobro',
+                  style: const TextStyle(color: Color(0xFFE0E0E0), fontSize: 12),
+                ),
+              ),
+            ),
+          ],
+          if (canCancel) ...[
+            const SizedBox(height: 4),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: _checkingPaypal ? null : _cancelPaypalSubscription,
+                child: Text(
+                  _checkingPaypal ? 'Procesando...' : 'Cancelar renovación',
+                  style: const TextStyle(color: Color(0xFFE0E0E0), fontSize: 12),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   String _formatCop(int amount) {
@@ -138,140 +314,57 @@ class _PlansScreenState extends State<PlansScreen> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+
   Future<void> _startPaypalCheckout(_BillingPlan plan) async {
     if (!_paypalEnabled) {
-      _showMessage('PayPal no está disponible en este momento.');
+      _showMessage('Las suscripciones de PayPal no están disponibles en este momento.');
       return;
     }
-
     if (_workingPlanId != null || _checkingPaypal) return;
-
     setState(() => _workingPlanId = plan.id);
 
     try {
-      final response = await ApiClient.post('/payments/paypal/create-order', {
+      final response = await ApiClient.post('/payments/paypal/create-subscription', {
         'packageId': plan.id,
       });
-
       final decoded = ApiClient.decode(response);
       if (decoded is! Map) {
         throw const FormatException('PayPal devolvió una respuesta inválida.');
       }
-
       final data = Map<String, dynamic>.from(decoded);
-      final paymentId = data['paymentId']?.toString() ?? '';
+      final subscriptionId = data['subscriptionId']?.toString() ?? '';
       final approvalUrl = data['approvalUrl']?.toString() ?? '';
-
-      if (paymentId.isEmpty) {
-        throw const FormatException('No se recibió el identificador del pago.');
+      if (subscriptionId.isEmpty) {
+        throw const FormatException('No se recibió el identificador de la suscripción.');
       }
 
       final uri = Uri.tryParse(approvalUrl);
-      final validPaypalHost =
-          uri != null &&
+      final validPaypalHost = uri != null &&
           uri.scheme == 'https' &&
           (uri.host == 'paypal.com' || uri.host.endsWith('.paypal.com'));
-
       if (!validPaypalHost) {
-        throw const FormatException(
-          'El enlace de pago de PayPal no es válido.',
-        );
+        throw const FormatException('El enlace de aprobación de PayPal no es válido.');
       }
 
       if (!mounted) return;
-
       setState(() {
-        _pendingPaypalPaymentId = paymentId;
+        _pendingPaypalSubscriptionId = subscriptionId;
         _pendingPaypalPlanTitle = plan.title;
       });
-
       final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
-
       if (!opened) {
-        _showMessage(
-          'No pudimos abrir PayPal. Puedes intentarlo de nuevo '
-          'o verificar el pago si ya lo completaste.',
-        );
+        _showMessage('No pudimos abrir PayPal. Puedes volver y verificar la suscripción.');
       }
     } catch (error) {
       _showMessage(
         error is ApiException
             ? error.message
             : error is FormatException
-            ? error.message
-            : 'No pudimos iniciar PayPal. Inténtalo de nuevo.',
+                ? error.message
+                : 'No pudimos iniciar la suscripción. Inténtalo de nuevo.',
       );
     } finally {
-      if (mounted) {
-        setState(() => _workingPlanId = null);
-      }
-    }
-  }
-
-  Future<void> _verifyPaypalPayment() async {
-    final paymentId = _pendingPaypalPaymentId;
-    if (paymentId == null || paymentId.isEmpty || _checkingPaypal) {
-      return;
-    }
-
-    setState(() => _checkingPaypal = true);
-
-    try {
-      // Esta ruta captura y verifica la orden con PayPal.
-      // No basta con consultar el estado ni volver a la aplicación.
-      final response = await ApiClient.post('/payments/paypal/capture-order', {
-        'paymentId': paymentId,
-      });
-
-      final decoded = ApiClient.decode(response);
-      if (decoded is! Map) {
-        throw const FormatException(
-          'No pudimos interpretar la respuesta del pago.',
-        );
-      }
-
-      final data = Map<String, dynamic>.from(decoded);
-      final status = data['status']?.toString().toUpperCase() ?? '';
-
-      if (!mounted) return;
-
-      if (status == 'COMPLETED') {
-        setState(() {
-          _pendingPaypalPaymentId = null;
-          _pendingPaypalPlanTitle = null;
-        });
-
-        _showMessage(
-          '¡Pago confirmado! El backend reportó la compra como completada.',
-        );
-      } else if (status == 'PENDING') {
-        _showMessage(
-          'PayPal todavía no confirma el pago. '
-          'Inténtalo de nuevo más tarde.',
-        );
-      } else if (status == 'FAILED' || status == 'CANCELLED') {
-        setState(() {
-          _pendingPaypalPaymentId = null;
-          _pendingPaypalPlanTitle = null;
-        });
-
-        _showMessage('El pago no se completó. Puedes iniciar otra compra.');
-      } else {
-        _showMessage(
-          'El pago todavía no está confirmado. Estado: '
-          '${status.isEmpty ? 'desconocido' : status}.',
-        );
-      }
-    } catch (error) {
-      _showMessage(
-        error is ApiException
-            ? error.message
-            : 'No pudimos verificar el pago. Vuelve a intentarlo.',
-      );
-    } finally {
-      if (mounted) {
-        setState(() => _checkingPaypal = false);
-      }
+      if (mounted) setState(() => _workingPlanId = null);
     }
   }
 
@@ -591,7 +684,8 @@ class _PlansScreenState extends State<PlansScreen> {
                 padding: const EdgeInsets.only(top: 2, bottom: 12),
                 child: _buildCarouselDots(_plans.length + 1),
               ),
-            if (_pendingPaypalPaymentId != null)
+            if (_activeSubscription != null) _buildActiveSubscription(),
+            if (_pendingPaypalSubscriptionId != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
                 child: _buildPaypalPending(),
@@ -752,13 +846,17 @@ class _PlansScreenState extends State<PlansScreen> {
     return const _PlanCarouselCard(
       title: 'Basic',
       price: 'Gratis',
-      credits: '2.000 créditos incluidos',
+      credits: '2.000 créditos',
       recommended: false,
       benefits: [
-        'Chat de IA para el día a día',
-        'Acceso a las funciones esenciales',
-        'Coder con capacidad básica',
-        'Conectores disponibles',
+        'Chat IA',
+        'Coder básico',
+        'Generación de imágenes limitada',
+        'Numi Voice básico',
+        'Historial de conversaciones',
+        'Memoria básica',
+        'Skills básicas',
+        'Subida de archivos',
       ],
     );
   }
@@ -769,37 +867,52 @@ class _PlansScreenState extends State<PlansScreen> {
       '',
     );
     final normalized = title.toUpperCase();
-    final benefits = normalized.contains('MAX')
+    final benefits = normalized.contains('BUSINESS')
         ? const [
-            'Modelos más potentes',
-            'Coder avanzado y repositorios',
-            'Edición multarchivo y agentes IA',
-            'Imágenes y edición prioritaria',
-            'Skills avanzadas y memoria de proyectos',
-            'Mayor capacidad y prioridad alta',
+            'Todo lo incluido en Max',
+            '20.500 créditos al mes',
+            'Espacios de trabajo compartidos',
+            'Colaboración entre miembros',
+            'Gestión de equipos',
+            'Roles y permisos',
+            'Memoria compartida de proyectos',
+            'Agentes para tareas empresariales',
+            'Archivos compartidos',
+            'Panel de consumo de créditos',
+            'Administración centralizada',
+            'Prioridad máxima de procesamiento',
+            'Soporte prioritario',
           ]
-        : normalized.contains('BUSINESS')
+        : normalized.contains('MAX')
             ? const [
-                'Todo lo incluido en Max',
-                'Chats compartidos para equipos',
-                'Hasta 10 miembros por espacio',
-                'Más créditos para el equipo',
-                'Prioridad de procesamiento',
+                'Todo lo incluido en Pro',
+                '10.000 créditos al mes',
+                'Acceso a los modelos más potentes',
+                'Coder avanzado',
+                'Análisis de repositorios',
+                'Edición de múltiples archivos',
+                'Agentes de IA',
+                'Generación y edición de imágenes con mayor prioridad',
+                'Skills avanzadas',
+                'Memoria de proyectos',
+                'Mayor capacidad de archivos',
+                'Procesamiento prioritario',
               ]
             : normalized.contains('PRO')
                 ? const [
+                    'Todo lo incluido en Basic',
+                    '5.500 créditos al mes',
                     'Modelos avanzados',
                     'Coder mejorado',
-                    'Generación y edición de imágenes',
-                    'Numi Voice',
+                    'Generación y edición de imágenes ampliada',
+                    'Numi Voice ampliado',
                     'Skills personalizadas',
                     'Memoria ampliada',
+                    'Búsqueda web',
+                    'Mayor contexto',
+                    'Prioridad normal en procesamiento',
                   ]
-                : const [
-                    'Más capacidad para tus conversaciones',
-                    'Herramientas avanzadas de Numination',
-                    'Funciones de creación y desarrollo',
-                  ];
+                : const <String>[];
 
     return _PlanCarouselCard(
       title: title,
@@ -826,7 +939,7 @@ class _PlansScreenState extends State<PlansScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Compra pendiente',
+            'Suscripción pendiente',
             style: Theme.of(
               context,
             ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
@@ -834,15 +947,15 @@ class _PlansScreenState extends State<PlansScreen> {
           const SizedBox(height: 6),
           Text(
             _pendingPaypalPlanTitle == null
-                ? 'Finaliza el pago en PayPal y después verifícalo.'
+                ? 'Aprueba la suscripción en PayPal y después verifica el primer cobro.'
                 : 'Plan: $_pendingPaypalPlanTitle. '
-                      'Finaliza el pago en PayPal y después verifícalo.',
+                      'Aprueba la suscripción en PayPal y después verifica el primer cobro.',
           ),
           const SizedBox(height: 12),
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
-              onPressed: _checkingPaypal ? null : _verifyPaypalPayment,
+              onPressed: _checkingPaypal ? null : _verifyPaypalSubscription,
               icon: _checkingPaypal
                   ? const SizedBox(
                       height: 18,
@@ -851,7 +964,7 @@ class _PlansScreenState extends State<PlansScreen> {
                     )
                   : const Icon(Icons.verified_outlined),
               label: Text(
-                _checkingPaypal ? 'Verificando pago...' : 'Verificar pago',
+                _checkingPaypal ? 'Verificando suscripción...' : 'Verificar suscripción',
               ),
             ),
           ),
@@ -1005,7 +1118,7 @@ class _PlanCarouselCard extends StatelessWidget {
                   ),
                 ),
               ),
-              if (price != 'Gratis') ...[
+              if (price != 'Gratis' && !price.toLowerCase().contains('/mes')) ...[
                 const SizedBox(width: 8),
                 const Text(
                   '/mes',
