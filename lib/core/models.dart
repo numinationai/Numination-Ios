@@ -108,6 +108,7 @@ class AiModeConfig {
   final String iconName;
   final String description;
   final bool requiresPro;
+  final String requiredPlan;
   final int sortOrder;
   const AiModeConfig({
     required this.id,
@@ -115,6 +116,7 @@ class AiModeConfig {
     required this.iconName,
     required this.description,
     required this.requiresPro,
+    this.requiredPlan = 'basic',
     required this.sortOrder,
   });
   factory AiModeConfig.fromJson(Map<String, dynamic> json) => AiModeConfig(
@@ -123,6 +125,8 @@ class AiModeConfig {
     iconName: '${json['iconName'] ?? 'chat_bubble_outline'}',
     description: '${json['description'] ?? ''}',
     requiresPro: json['requiresPro'] == true,
+    requiredPlan: json['requiredPlan']?.toString() ??
+        (json['requiresPro'] == true ? 'pro' : 'basic'),
     sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
   );
 
