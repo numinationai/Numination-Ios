@@ -165,29 +165,72 @@ class SharedChatService {
         .from('shared_chat_messages')
         .stream(primaryKey: ['id'])
         .eq('chat_id', chatId)
-        .order('created_at')
-        .map(
-          (rows) => rows
+        .order('created_at', ascending: true)
+        .map((rows) {
+          final messages = rows
               .map((row) => Map<String, dynamic>.from(row))
-              .toList(growable: false),
-        );
+              .toList(growable: true);
+          messages.sort((a, b) {
+            final aTime = DateTime.tryParse(a['created_at']?.toString() ?? '') ??
+                DateTime.fromMillisecondsSinceEpoch(0);
+            final bTime = DateTime.tryParse(b['created_at']?.toString() ?? '') ??
+                DateTime.fromMillisecondsSinceEpoch(0);
+            final byTime = aTime.compareTo(bTime);
+            if (byTime != 0) return byTime;
+            return (a['id']?.toString() ?? '').compareTo(
+              b['id']?.toString() ?? '',
+            );
+          });
+          return List<Map<String, dynamic>>.unmodifiable(messages);
+        });
   }
 
-  Future<void> sendMessage({
+  static bool mentionsNumination(String content) =>
+      RegExp(r'@numination\b', caseSensitive: false).hasMatch(content);
+
+  Future<void> askNumination({
+    required String chatId,
+    required String messageId,
+    required String prompt,
+  }) async {
+    final response = await ApiClient.postQueued(
+      '/shared-chats/assistant/queue',
+      {
+        'prompt': prompt,
+        'sharedChatId': chatId,
+        'messageId': messageId,
+      },
+      maxWait: const Duration(minutes: 30),
+    );
+    final result = ApiClient.decode(response);
+    if (result is! Map || result['success'] != true) {
+      throw StateError('NUMINATION_GROUP_RESPONSE_FAILED');
+    }
+  }
+
+  Future<String> sendMessage({
     required String chatId,
     required String content,
   }) async {
     final userId = currentUserId;
     if (userId == null) throw StateError('AUTHENTICATION_REQUIRED');
 
-    await _client.from('shared_chat_messages').insert({
-      'chat_id': chatId,
-      'sender_id': userId,
-      'kind': 'text',
-      'content': content.trim(),
-      'attachments': <dynamic>[],
-      'metadata': <String, dynamic>{},
-    });
+    final row = await _client
+        .from('shared_chat_messages')
+        .insert({
+          'chat_id': chatId,
+          'sender_id': userId,
+          'kind': 'text',
+          'content': content.trim(),
+          'attachments': <dynamic>[],
+          'metadata': <String, dynamic>{},
+        })
+        .select('id')
+        .single();
+
+    final messageId = row['id']?.toString() ?? '';
+    if (messageId.isEmpty) throw StateError('SHARED_CHAT_MESSAGE_ID_MISSING');
+    return messageId;
   }
 
   Future<SharedChatInvite> createInvite({
